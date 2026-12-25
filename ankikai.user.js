@@ -1,0 +1,170 @@
+// ==UserScript==
+// @name         AnkiKai - AnkiWeb improvements
+// @namespace    ankikai
+// @version      0.1.0
+// @description  While studying, Enter always shows the answer, and an icon shows which answer was chosen.
+// @homepageURL  https://github.com/bitspittle/ankikai
+// @downloadURL  https://raw.githubusercontent.com/bitspittle/ankikai/main/ankikai.user.js
+// @updateURL    https://raw.githubusercontent.com/bitspittle/ankikai/main/ankikai.user.js
+// @match        https://ankiweb.net/*
+// @match        https://ankiuser.net/*
+// @run-at       document-start
+// @grant        none
+// ==/UserScript==
+
+(() => {
+  'use strict';
+
+  // SVG path data on a 24x24 grid.
+  const CROSS = ['M7 7l10 10', 'M17 7L7 17'];
+  const CHECK = ['M6 12.5l4 4L18 8'];
+  const DOUBLE_CHECK = ['M3 12.5l4 4L15 8', 'M9 12.5l4 4L21 8'];
+
+  const ANSWERS = [
+    { key: '1', label: 'Again', color: '#e53935', icon: CROSS },
+    { key: '2', label: 'Hard', color: '#f9a825', icon: CHECK },
+    { key: '3', label: 'Good', color: '#43a047', icon: CHECK },
+    { key: '4', label: 'Easy', color: '#1e88e5', icon: DOUBLE_CHECK },
+  ];
+  const PULSE_CLASS = 'ankikai-pulse';
+
+  // Buttons are found by their text, because AnkiWeb's markup has no stable ids or classes for them.
+  // Answer buttons may also show the next interval (e.g. "Good 10m"), so match on "starts with".
+  function findButton(label) {
+    const wanted = label.toLowerCase();
+    for (const button of document.querySelectorAll('button')) {
+      if (button.getClientRects().length === 0) continue; // hidden
+      if (button.textContent.trim().toLowerCase().startsWith(wanted)) return button;
+    }
+    return null;
+  }
+
+  // Requiring "Again" keeps the answer keys from clicking some unrelated "Good" or "Easy" button
+  // on a page that isn't the study screen.
+  function isAnswerSide() {
+    return findButton('Again') !== null;
+  }
+
+  function buttonForKey(key) {
+    if (key === 'Enter') return findButton('Show Answer');
+    const answer = ANSWERS.find((a) => a.key === key);
+    return answer && isAnswerSide() ? findButton(answer.label) : null;
+  }
+
+  function isEditable(target) {
+    return target instanceof HTMLElement &&
+      (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+  }
+
+  // Keys we act on are swallowed on keydown, keypress, and keyup, so that neither AnkiWeb's own
+  // shortcuts nor a focused button's native Enter activation answer the card a second time.
+  let swallowedKey = null;
+
+  window.addEventListener('keydown', (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    if (isEditable(event.target)) return;
+    const button = buttonForKey(event.key);
+    // Answers can't be undone on AnkiWeb, so Enter never answers a card. On the answer side it's
+    // swallowed too, in case an answer button has focus and Enter would natively press it.
+    const swallowOnly = !button && event.key === 'Enter' && isAnswerSide();
+    if (!button && !swallowOnly) return;
+
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    swallowedKey = event.key;
+    // Holding a key down would otherwise race through several cards.
+    if (button && !event.repeat) button.click();
+  }, true);
+
+  for (const type of ['keypress', 'keyup']) {
+    window.addEventListener(type, (event) => {
+      if (event.key !== swallowedKey) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (type === 'keyup') swallowedKey = null;
+    }, true);
+  }
+
+  // Listening for clicks (not keys) covers mouse, touch, and the clicks made above.
+  document.addEventListener('click', (event) => {
+    const button = event.target instanceof Element ? event.target.closest('button') : null;
+    if (!button) return;
+    const text = button.textContent.trim().toLowerCase();
+    const answer = ANSWERS.find((a) => text.startsWith(a.label.toLowerCase()));
+    if (answer && isAnswerSide()) popIcon(answer, button.getBoundingClientRect());
+  }, true);
+
+  // The icon is attached to <body> rather than the button, so it keeps animating after AnkiWeb
+  // replaces the answer buttons with the next card.
+  function popIcon(answer, rect) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    for (const d of answer.icon) {
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      svg.append(path);
+    }
+    Object.assign(svg.style, {
+      position: 'fixed',
+      left: `${rect.left + rect.width / 2}px`,
+      top: `${rect.top + rect.height / 2}px`,
+      width: '56px',
+      height: '56px',
+      borderRadius: '50%',
+      background: answer.color,
+      fill: 'none',
+      stroke: 'white',
+      strokeWidth: '2.5',
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      boxShadow: '0 4px 12px rgba(0, 0, 0, 0.3)',
+      zIndex: '2147483647',
+      pointerEvents: 'none',
+    });
+    document.body.append(svg);
+    svg.animate([
+      { opacity: 0, transform: 'translate(-50%, -50%) scale(0.5)' },
+      { opacity: 1, transform: 'translate(-50%, -110%) scale(1.15)', offset: 0.25 },
+      { opacity: 0, transform: 'translate(-50%, -220%) scale(1)' },
+    ], { duration: 700, easing: 'ease-out' }).onfinish = () => svg.remove();
+  }
+
+  // Pulse the button Enter will press, so it's clear what Enter will do.
+  const style = document.createElement('style');
+  style.textContent = `
+    @keyframes ankikai-pulse {
+      from { box-shadow: 0 0 0 0 rgba(30, 136, 229, 0.7); }
+      to { box-shadow: 0 0 0 12px rgba(30, 136, 229, 0); }
+    }
+    .${PULSE_CLASS} { animation: ankikai-pulse 1.2s ease-out infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      .${PULSE_CLASS} { animation: none; outline: 3px solid rgb(30, 136, 229); }
+    }
+  `;
+  document.documentElement.append(style);
+
+  let pulsing = null;
+  let updateScheduled = false;
+
+  function updatePulse() {
+    updateScheduled = false;
+    const target = buttonForKey('Enter');
+    if (target === pulsing) return;
+    pulsing?.classList.remove(PULSE_CLASS);
+    target?.classList.add(PULSE_CLASS);
+    pulsing = target;
+  }
+
+  // AnkiWeb swaps the buttons between the question and answer sides without telling us, so watch
+  // the page. Batching to one update per frame keeps this cheap during big DOM changes.
+  new MutationObserver(() => {
+    if (updateScheduled) return;
+    updateScheduled = true;
+    requestAnimationFrame(updatePulse);
+  }).observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['class', 'style', 'hidden'],
+  });
+})();
