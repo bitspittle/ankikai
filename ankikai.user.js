@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AnkiKai - AnkiWeb improvements
 // @namespace    ankikai
-// @version      0.1.0
+// @version      0.1.1
 // @description  While studying, Enter always shows the answer, and an icon shows which answer was chosen.
 // @homepageURL  https://github.com/bitspittle/ankikai
 // @downloadURL  https://raw.githubusercontent.com/bitspittle/ankikai/main/ankikai.user.js
@@ -30,13 +30,20 @@
 
   // Buttons are found by their text, because AnkiWeb's markup has no stable ids or classes for them.
   // Answer buttons may also show the next interval (e.g. "Good 10m"), so match on "starts with".
+  function hasLabel(button, label) {
+    return button.textContent.trim().toLowerCase().startsWith(label.toLowerCase());
+  }
+
   function findButton(label) {
-    const wanted = label.toLowerCase();
     for (const button of document.querySelectorAll('button')) {
       if (button.getClientRects().length === 0) continue; // hidden
-      if (button.textContent.trim().toLowerCase().startsWith(wanted)) return button;
+      if (hasLabel(button, label)) return button;
     }
     return null;
+  }
+
+  function answerFor(button) {
+    return ANSWERS.find((a) => hasLabel(button, a.label)) ?? null;
   }
 
   // Requiring "Again" keeps the answer keys from clicking some unrelated "Good" or "Easy" button
@@ -51,6 +58,15 @@
     return answer && isAnswerSide() ? findButton(answer.label) : null;
   }
 
+  // Enter is only taken over when nothing in particular has focus, or a study button does. That way,
+  // tabbing to another control (like "Edit") and pressing Enter still activates that control.
+  function enterIsOurs() {
+    const focused = document.activeElement;
+    if (!focused || focused === document.body || focused === document.documentElement) return true;
+    return focused instanceof HTMLButtonElement &&
+      (hasLabel(focused, 'Show Answer') || answerFor(focused) !== null);
+  }
+
   function isEditable(target) {
     return target instanceof HTMLElement &&
       (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
@@ -63,6 +79,7 @@
   window.addEventListener('keydown', (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
     if (isEditable(event.target)) return;
+    if (event.key === 'Enter' && !enterIsOurs()) return;
     const button = buttonForKey(event.key);
     // Answers can't be undone on AnkiWeb, so Enter never answers a card. On the answer side it's
     // swallowed too, in case an answer button has focus and Enter would natively press it.
@@ -89,8 +106,7 @@
   document.addEventListener('click', (event) => {
     const button = event.target instanceof Element ? event.target.closest('button') : null;
     if (!button) return;
-    const text = button.textContent.trim().toLowerCase();
-    const answer = ANSWERS.find((a) => text.startsWith(a.label.toLowerCase()));
+    const answer = answerFor(button);
     if (answer && isAnswerSide()) popIcon(answer, button.getBoundingClientRect());
   }, true);
 
@@ -148,20 +164,27 @@
 
   function updatePulse() {
     updateScheduled = false;
-    const target = buttonForKey('Enter');
+    const target = enterIsOurs() ? buttonForKey('Enter') : null;
     if (target === pulsing) return;
     pulsing?.classList.remove(PULSE_CLASS);
     target?.classList.add(PULSE_CLASS);
     pulsing = target;
   }
 
-  // AnkiWeb swaps the buttons between the question and answer sides without telling us, so watch
-  // the page. Batching to one update per frame keeps this cheap during big DOM changes.
-  new MutationObserver(() => {
+  // Batching to one update per frame keeps this cheap during big DOM changes.
+  function scheduleUpdatePulse() {
     if (updateScheduled) return;
     updateScheduled = true;
     requestAnimationFrame(updatePulse);
-  }).observe(document.documentElement, {
+  }
+
+  // Focus changes don't touch the DOM, so they need their own listeners.
+  document.addEventListener('focusin', scheduleUpdatePulse);
+  document.addEventListener('focusout', scheduleUpdatePulse);
+
+  // AnkiWeb swaps the buttons between the question and answer sides without telling us, so watch
+  // the page.
+  new MutationObserver(scheduleUpdatePulse).observe(document.documentElement, {
     childList: true,
     subtree: true,
     attributes: true,
