@@ -6,6 +6,7 @@ A userscript that makes studying on [AnkiWeb](https://ankiweb.net) smoother.
 
 - **Enter always advances to the answer card.** Previously, this would fail if the button didn't have focus and would require awkward tabbing or using the mouse.
 - **1 to 4 animate when answering the card** (Again, Hard, Good, Easy). An icon pops up to show which one you chose, so no more uncertainty.
+- **Answer buttons are color-coded** like in the Anki mobile apps, instead of all being blue.
 
 ## Installing with Violentmonkey
 
